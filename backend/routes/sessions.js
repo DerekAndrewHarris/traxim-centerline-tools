@@ -19,6 +19,7 @@ import { generateLinesKML, readGeometryCSV } from '../utils/kmlGenerator.js';
 import { asyncHandler, AppError } from '../utils/errorHandler.js';
 import { readMapOverlays } from '../services/generation/pipeline.js';
 import { readSessionMetadataSync } from '../utils/tempFiles.js';
+import { ATTRIBUTION_FILE_NAME, ATTRIBUTION_TEXT } from '../utils/attribution.js';
 import { stampedName, isValidOutputStamp } from '../utils/outputNames.js';
 
 const router = express.Router();
@@ -174,6 +175,9 @@ router.get('/:id/download-geometry', asyncHandler(async (req, res) => {
   archive.directory(geometryDir, 'Geometry', (data) =>
     (data.name.endsWith('.json') || data.name.endsWith('_wayids.csv')) ? false : data
   );
+  // Data-source notice (OpenStreetMap ODbL, Copernicus DEM), at the top
+  // level: see utils/attribution.js.
+  archive.append(ATTRIBUTION_TEXT, { name: ATTRIBUTION_FILE_NAME });
   await archive.finalize();
   
   // Wait for zip to finish writing

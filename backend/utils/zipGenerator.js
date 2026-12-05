@@ -6,6 +6,7 @@
 import archiver from 'archiver';
 import fs from 'fs';
 import path from 'path';
+import { ATTRIBUTION_FILE_NAME, ATTRIBUTION_TEXT } from './attribution.js';
 
 /**
  * Generate a ZIP file from all files in a session directory
@@ -53,8 +54,10 @@ export async function generateSessionZip(sessionPath, outputPath) {
     // a geometry file and feeding it back in as track data)
     archive.glob('**/*', {
       cwd: sessionPath,
-      ignore: ['session.json', '**/*_topology.json', '**/*_wayids.csv']
+      ignore: ['session.json', '**/*_topology.json', '**/*_wayids.csv', ATTRIBUTION_FILE_NAME]
     });
+    // Data-source notice (OpenStreetMap ODbL, Copernicus DEM): see attribution.js.
+    archive.append(ATTRIBUTION_TEXT, { name: ATTRIBUTION_FILE_NAME });
 
     // Finalize the archive
     archive.finalize();

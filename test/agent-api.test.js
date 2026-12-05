@@ -29,6 +29,7 @@ const pipeline = await import('../backend/services/generation/pipeline.js');
 const { computeSearchBboxes } = await import('../backend/services/agent/searchBoxes.js');
 const { sectionLengthKm, shortenWarnings } = await import('../backend/services/agent/sectionSummary.js');
 const { JobQueue } = await import('../backend/utils/jobQueue.js');
+const { ATTRIBUTION_TEXT, KML_CREDIT } = await import('../backend/utils/attribution.js');
 
 const ALICE = 101;
 const BOB = 102;
@@ -439,9 +440,14 @@ test('combined job: geometry then infrastructure; outputs-only ZIP; owner-only d
   assert.equal(lastGeometryData.outputStamp, stamp, 'the geometry step got the same stamp');
   assert.deepEqual(status.outputs.map(o => o.file), [
     `Infrastructure_${infraStamp}.csv`, `Regions_${stamp}.csv`, `Speedboards_${stamp}.csv`, `Geometry_${stamp}.kmz`,
-    'Geometry/Genova_Centrale_-_Town_44.10.csv', 'Geometry/Town_44.10_-_Pisa_Centrale.csv'
+    'Geometry/Genova_Centrale_-_Town_44.10.csv', 'Geometry/Town_44.10_-_Pisa_Centrale.csv',
+    'ATTRIBUTION.txt'
   ]);
-  assert.ok(status.outputs.every(o => !('source' in o)), 'no server paths in the outputs list');
+  assert.ok(status.outputs.every(o => !('source' in o) && !('content' in o)), 'no server paths or file contents in the outputs list');
+  // Data-source notice (December 2026): one line in the result for the agent.
+  assert.match(status.attribution, /ATTRIBUTION\.txt/);
+  assert.match(status.attribution, /OpenStreetMap \(ODbL\)/);
+  assert.match(status.attribution, /Copernicus WorldDEM-30/);
   // Speedboards: made even with no speed data, and that is said plainly.
   assert.equal(status.summary.speedboards.no_speed_data, true);
   assert.match(status.summary.speedboards.note, /Auto-Curve Speed Limiting/);
@@ -475,8 +481,22 @@ test('combined job: geometry then infrastructure; outputs-only ZIP; owner-only d
     `Geometry_${stamp}.kmz`,
     `Infrastructure_${infraStamp}.csv`,
     `Regions_${stamp}.csv`,
-    `Speedboards_${stamp}.csv`
-  ].sort(), 'outputs only: no osm_*.json, corridor_polygons.json, _wayids, _topology or session.json');
+    `Speedboards_${stamp}.csv`,
+    'ATTRIBUTION.txt'
+  ].sort(), 'outputs only (and the data-source notice): no osm_*.json, corridor_polygons.json, _wayids, _topology or session.json');
+  // ATTRIBUTION.txt at the top level, exactly the notice (test/attribution.test.js pins its wording).
+  assert.equal(zipEntryText(zip.buffer, 'ATTRIBUTION.txt'), ATTRIBUTION_TEXT);
+  // The CSV files themselves are unchanged: byte for byte the files on disk.
+  const sessionDir = path.join(tempRoot, id);
+  assert.equal(zipEntryText(zip.buffer, `Infrastructure_${infraStamp}.csv`), fs.readFileSync(path.join(sessionDir, 'Infrastructure.csv'), 'utf8'));
+  assert.equal(zipEntryText(zip.buffer, `Regions_${stamp}.csv`), fs.readFileSync(path.join(sessionDir, 'Regions.csv'), 'utf8'));
+  assert.equal(zipEntryText(zip.buffer, `Speedboards_${stamp}.csv`), fs.readFileSync(path.join(sessionDir, 'Speedboards.csv'), 'utf8'));
+  assert.equal(zipEntryText(zip.buffer, 'Geometry/Genova_Centrale_-_Town_44.10.csv'),
+    fs.readFileSync(path.join(sessionDir, 'geometry', 'Genova_Centrale_-_Town_44.10.csv'), 'utf8'));
+  for (const name of zipEntryNames(zip.buffer).filter(n => n.endsWith('.csv'))) {
+    // (Speedboards has always had its own #-comment naming OpenStreetMap; the notice itself is never added.)
+    assert.ok(!/ATTRIBUTION|ODbL|Copernicus/.test(zipEntryText(zip.buffer, name)), `${name}: no notice inside the CSV`);
+  }
   // The KMZ is a ZIP holding doc.kml, like the website's KMZ button makes.
   const kmz = fs.readFileSync(path.join(tempRoot, id, 'Geometry.kmz'));
   assert.deepEqual(zipEntryNames(kmz), ['doc.kml']);
@@ -484,6 +504,7 @@ test('combined job: geometry then infrastructure; outputs-only ZIP; owner-only d
   assert.match(kml, /<name>Genova Centrale - Town 44\.10<\/name>/, 'one line per geometry file, named like the website does');
   assert.match(kml, /8\.91000000,44\.41000000,11\.000/, 'lon,lat,alt order, at the smoothed elevation');
   assert.match(kml, /<altitudeMode>absolute<\/altitudeMode>/);
+  assert.ok(kml.includes(`<description>${KML_CREDIT}</description>`), 'OpenStreetMap / Copernicus credit in the document description');
   assert.equal((await call('GET', `/internal/agent/sessions/${id}/download`, { userId: BOB })).status, 404);
 
   // Map data for the session view page.
@@ -717,7 +738,20 @@ test('website: maximum gradient checked by the geometry route; geometry ZIP name
   fs.writeFileSync(file, JSON.stringify(meta));
   const after = await call('GET', `/api/file-generator/sessions/${id}/download-geometry`, { headers: plain });
   assert.match(after.headers.get('content-disposition'), /filename="Geometry_2026-10-16_093012\.zip"/);
-  assert.deepEqual(zipEntryNames(after.buffer), ['Geometry/A_-_B.csv'], 'Geometry/ folder like the agent ZIP; file names unchanged');
+  assert.deepEqual(zipEntryNames(after.buffer), ['ATTRIBUTION.txt', 'Geometry/A_-_B.csv'], 'Geometry/ folder like the agent ZIP; file names unchanged; the data-source notice at the top');
+  assert.equal(zipEntryText(after.buffer, 'ATTRIBUTION.txt'), ATTRIBUTION_TEXT);
+  assert.equal(zipEntryText(after.buffer, 'Geometry/A_-_B.csv'), fs.readFileSync(path.join(dir, 'A_-_B.csv'), 'utf8'), 'geometry CSV unchanged');
+
+  // The whole-session ZIP carries the notice too, once, at the top level.
+  const all = await call('GET', `/api/file-generator/sessions/${id}/download-all`, { headers: plain });
+  assert.equal(all.status, 200);
+  assert.equal(zipEntryNames(all.buffer).filter(n => n === 'ATTRIBUTION.txt').length, 1);
+  assert.equal(zipEntryText(all.buffer, 'ATTRIBUTION.txt'), ATTRIBUTION_TEXT);
+
+  // The KMZ the website builds on the server (generate-kml) carries the credit.
+  assert.equal((await call('POST', `/api/file-generator/sessions/${id}/generate-kml`, { headers: plain })).status, 200);
+  const siteKmz = await call('GET', `/api/file-generator/sessions/${id}/download-kml`, { headers: plain });
+  assert.ok(zipEntryText(siteKmz.buffer, 'doc.kml').includes(`<description>${KML_CREDIT}</description>`));
 });
 
 test('website: every infrastructure run gets its own stamp; the geometry stamp is reported beside it', async () => {

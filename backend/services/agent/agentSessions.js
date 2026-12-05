@@ -48,6 +48,7 @@ import {
   runInfrastructureGeneration
 } from '../generation/pipeline.js';
 import { makeOutputStamp, safeFileBase, stampedName } from '../../utils/outputNames.js';
+import { ATTRIBUTION_FILE_NAME, ATTRIBUTION_TEXT, AGENT_ATTRIBUTION_NOTE } from '../../utils/attribution.js';
 import { groupWarnings } from '../../utils/warningKinds.js';
 import { computeSearchBboxes } from './searchBoxes.js';
 import { legLabels, summariseSections, shortenWarnings, summariseGeometry, summariseSpeedboards } from './sectionSummary.js';
@@ -176,7 +177,8 @@ function waypointList(meta) {
  * utils/outputNames.js): Regions, Speedboards and the KMZ carry the stamp of the
  * geometry run they came from; Infrastructure carries its own run's stamp
  * (every infrastructure run has a new one); the geometry files keep their
- * names.
+ * names. ATTRIBUTION.txt (the OpenStreetMap / Copernicus notice, see
+ * utils/attribution.js) is made from `content`, not read from disk.
  * @param {string} sessionPath
  * @param {{geometry?: string, infrastructure?: string}} stamps
  */
@@ -197,6 +199,9 @@ function listOutputFilesSync(sessionPath, stamps = {}) {
   for (const name of names) {
     const file = path.join(geometryDir, name);
     outputs.push({ file: `Geometry/${name}`, size_bytes: fsSync.statSync(file).size, source: file });
+  }
+  if (outputs.length > 0) {
+    outputs.push({ file: ATTRIBUTION_FILE_NAME, size_bytes: Buffer.byteLength(ATTRIBUTION_TEXT, 'utf8'), content: ATTRIBUTION_TEXT });
   }
   return outputs;
 }
@@ -869,6 +874,7 @@ export async function getAgentJobStatus(userId, jobId) {
     Object.assign(response, warningsView(record));
     response.outputs = record.outputs;
     if (record.zipFileName) response.download_file_name = record.zipFileName;
+    response.attribution = AGENT_ATTRIBUTION_NOTE;
   }
   if (kind === 'section_search' && response.status === 'completed') {
     response.next_step = 'Call generator_get_session to see the numbered list of sections.';
@@ -881,7 +887,7 @@ export async function getAgentJobStatus(userId, jobId) {
 /**
  * Stream the outputs-only ZIP to an HTTP response:
  * Infrastructure_<stamp>.csv, Regions_<stamp>.csv, Speedboards_<stamp>.csv, Geometry_<stamp>.kmz and
- * the geometry CSVs in a Geometry/ folder; the ZIP is <label>_<stamp>.zip.
+ * the geometry CSVs in a Geometry/ folder, and ATTRIBUTION.txt; the ZIP is <label>_<stamp>.zip.
  * Never the OSM caches, *_wayids.csv, *_topology.json,
  * corridor_polygons.json or session.json.
  */
@@ -908,7 +914,8 @@ export async function streamAgentOutputs(userId, sessionId, res) {
     archive.on('end', resolve);
     archive.pipe(res);
     for (const out of outputs) {
-      archive.file(out.source, { name: out.file });
+      if (typeof out.content === 'string') archive.append(out.content, { name: out.file });
+      else archive.file(out.source, { name: out.file });
     }
     archive.finalize();
   });

@@ -1456,7 +1456,8 @@ async function downloadGeometryKml() {
         const kml = IOFunctions.generateLinesKML(geometryDict, {
             exaggeration: 1,
             offset: 0,
-            altitudeMode: 'auto' // smoothed heights (absolute); a route with no elevation data is clamped to the ground
+            altitudeMode: 'auto', // smoothed heights (absolute); a route with no elevation data is clamped to the ground
+            credit: IOFunctions.TRAXIM_OSM_KML_CREDIT // OpenStreetMap / Copernicus credit in the KML
         });
         
         btn.textContent = 'Creating KMZ...';
@@ -1548,7 +1549,8 @@ async function downloadGeometryBoth() {
         const kml = IOFunctions.generateLinesKML(geometryDict, {
             exaggeration: 1,
             offset: 0,
-            altitudeMode: 'auto' // smoothed heights (absolute); a route with no elevation data is clamped to the ground
+            altitudeMode: 'auto', // smoothed heights (absolute); a route with no elevation data is clamped to the ground
+            credit: IOFunctions.TRAXIM_OSM_KML_CREDIT // OpenStreetMap / Copernicus credit in the KML
         });
         
         // Create KMZ file

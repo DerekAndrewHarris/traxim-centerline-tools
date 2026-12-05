@@ -9,6 +9,7 @@
 
 import path from 'path';
 import { promises as fs } from 'fs';
+import { KML_CREDIT } from './attribution.js';
 
 /**
  * KML color palette (ABGR format) - matching frontend lib/io.js
@@ -88,11 +89,12 @@ export function routeHasElevation(points) {
 /**
  * Generate Lines KML - exact port from lib/io.js
  * @param {Object} geometryDict - Object with section names as keys, arrays of points as values
- * @param {Object} params - { altitudeMode: 'clampToGround' | 'absolute' | 'auto', exaggeration: number, offset: number }
+ * @param {Object} params - { altitudeMode: 'clampToGround' | 'absolute' | 'auto', exaggeration: number, offset: number,
+ *   credit: text for the document <description> (default: the OpenStreetMap / Copernicus credit, utils/attribution.js) }
  * @returns {string} KML content
  */
 export function generateLinesKML(geometryDict, params = {}) {
-  const { exaggeration = 1, offset = 0, altitudeMode = 'clampToGround' } = params;
+  const { exaggeration = 1, offset = 0, altitudeMode = 'clampToGround', credit = KML_CREDIT } = params;
   // 'auto' (October 2026, the generated geometry's KMZ): each route at its
   // own (smoothed) heights, altitudeMode absolute, so Google Earth shows the
   // calculated line and its elevation profile is ours (tunnels run
@@ -109,7 +111,9 @@ export function generateLinesKML(geometryDict, params = {}) {
   kml += '<kml xmlns="http://www.opengis.net/kml/2.2">\n';
   kml += '<Document>\n';
   kml += '  <name>Traxim Centerlines</name>\n';
-  kml += '  <description>Generated from CSV files</description>\n';
+  // Data-source credit (OpenStreetMap ODbL, Copernicus DEM): this function
+  // only draws generated geometry. See utils/attribution.js.
+  kml += `  <description>${escapeXml(credit)}</description>\n`;
   
   // Add styles
   kml += generateKMLStyles();
