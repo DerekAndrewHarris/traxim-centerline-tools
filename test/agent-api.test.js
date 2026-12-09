@@ -774,3 +774,151 @@ test('website: every infrastructure run gets its own stamp; the geometry stamp i
   assert.equal(second.geometryStamp, '2026-10-16_093012', 'the geometry stamp is unchanged');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).infrastructureStamp, second.infrastructureStamp);
 });
+
+
+// ── Long section lists and the agent's suggestion (December 2026) ───────────
+// Praha - Dresden found 159 sections, about 95,000 characters in full: too
+// much for an agent in an ordinary chat to read at once.
+
+/** 159 stand-in sections: railway lines and the service routes over them. */
+function manySections() {
+  return Array.from({ length: 159 }, (_, i) => ({
+    osmId: String(5000 + i), osmType: 'relation',
+    name: i % 3 === 0 ? `Trat ${i + 1} Praha - Decin` : `Os ${7000 + i} (Praha hl.n. - Dresden Hbf)`,
+    type: i % 3 === 0 ? 'railway' : 'train', operator: i % 3 === 0 ? 'SZ' : 'Ceske drahy',
+    ref: String(i + 1), from: 'Praha hl.n.', to: i % 2 ? 'Dresden Hbf' : 'Decin hl.n.', network: 'PID',
+    wayIds: ['1', '2', '3'], segmentIndices: i % 2 ? [0, 1] : [0],
+    geometry: [[[50.08, 14.43], [50.09, 14.44]]]
+  }));
+}
+
+async function longListSession() {
+  const saved = agent.deps.queryRailwaySections;
+  agent.deps.queryRailwaySections = async (bboxes) => ({ sections: manySections(), failedBboxCount: 0, totalBboxCount: bboxes.length });
+  try {
+    return await newSessionWithSections(ALICE, [{ place: 'Praha' }, { lat: 50.6, lon: 14.2 }, { place: 'Dresden' }]);
+  } finally {
+    agent.deps.queryRailwaySections = saved;
+  }
+}
+
+test('long section list: compact by default, small enough to read; full on request', async () => {
+  const { id, state } = await longListSession();
+  assert.equal(state.sections_found, 159);
+  assert.equal(state.sections.length, 159, 'every section listed');
+  assert.equal(state.sections_shown.format, 'compact');
+  assert.equal(state.sections_shown.more, false);
+  assert.deepEqual(Object.keys(state.sections[0]).sort(), ['kind', 'legs', 'length_km', 'name', 'number']);
+  assert.equal(state.sections[0].kind, 'line');
+  assert.equal(state.sections[1].kind, 'service');
+  assert.deepEqual(state.sections[1].legs, [1, 2], 'leg numbers, explained in "legs"');
+  assert.match(state.sections_note, /section_numbers/);
+  const compactChars = JSON.stringify(state.sections).length;
+  const full = await call('GET', `/internal/agent/sessions/${id}?sections=full`);
+  assert.equal(full.status, 200);
+  assert.equal(full.data.sections_shown.format, 'full');
+  assert.ok(full.data.sections[0].osm_url, 'full details');
+  assert.ok(!('found_on_leg_numbers' in full.data.sections[0]), 'internal field not shown');
+  const fullChars = JSON.stringify(full.data.sections).length;
+  assert.ok(compactChars * 3 < fullChars, `compact (${compactChars}) is much smaller than full (${fullChars})`);
+  assert.ok(compactChars < 20000, `compact list fits easily in a chat (${compactChars} characters)`);
+});
+
+test('long section list: paging, text search and full details for chosen numbers', async () => {
+  const { id } = await longListSession();
+  const page2 = await call('GET', `/internal/agent/sessions/${id}?section_offset=50&section_limit=50`);
+  assert.equal(page2.status, 200);
+  assert.deepEqual([page2.data.sections[0].number, page2.data.sections[49].number], [51, 100]);
+  assert.equal(page2.data.sections_shown.more, true);
+  assert.match(page2.data.sections_note, /section_offset=100/);
+  const last = await call('GET', `/internal/agent/sessions/${id}?section_offset=150&section_limit=50`);
+  assert.equal(last.data.sections.length, 9);
+  assert.equal(last.data.sections_shown.more, false);
+
+  const search = await call('GET', `/internal/agent/sessions/${id}?section_search=TRAT`);
+  assert.equal(search.data.sections_shown.matching, 53, 'case-insensitive, in the name');
+  assert.ok(search.data.sections.every(s => s.kind === 'line'));
+  const byOperator = await call('GET', `/internal/agent/sessions/${id}?section_search=ceske%20drahy&sections=compact`);
+  assert.equal(byOperator.data.sections_shown.matching, 106, 'the operator is searched too');
+
+  const chosen = await call('GET', `/internal/agent/sessions/${id}?section_numbers=12,3,12`);
+  assert.equal(chosen.data.sections_shown.format, 'full', 'asked-for sections come with full details');
+  assert.deepEqual(chosen.data.sections.map(s => s.number), [3, 12]);
+  assert.ok(chosen.data.sections[0].from && chosen.data.sections[0].osm_url);
+
+  for (const [query, message] of [
+    ['sections=tiny', /compact" or "full/],
+    ['section_limit=0', /section_limit/],
+    ['section_offset=-1', /section_offset/],
+    ['section_numbers=3,x', /separated by commas/],
+    ['section_numbers=160', /not on the list/]
+  ]) {
+    const r = await call('GET', `/internal/agent/sessions/${id}?${query}`);
+    assert.equal(r.status, 400, query);
+    assert.match(r.data.error, message, query);
+  }
+});
+
+test('short section list: unchanged (full details, all at once)', async () => {
+  const { state } = await newSessionWithSections();
+  assert.equal(state.sections_shown.format, 'full');
+  assert.equal(state.sections_note, undefined);
+  assert.ok(state.sections[0].osm_url);
+});
+
+test('suggestion: stored with reasons, shown to the agent and the map page, never a choice', async () => {
+  const { id } = await longListSession();
+  const r = await call('POST', `/internal/agent/sessions/${id}/suggest`, {
+    body: { section_numbers: [5, 2, 9], reasons: ['Os 7004 covers the German side', 'Praha - Usti', ''] }
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.state, 'awaiting_confirmation', 'nothing is chosen');
+  assert.equal(r.data.confirmation, null);
+  assert.match(r.data.next_step, /NOTHING is chosen/);
+  assert.deepEqual(r.data.suggestion.section_numbers, [2, 5, 9]);
+  assert.deepEqual(r.data.suggestion.sections.map(s => [s.number, s.reason]), [
+    [2, 'Praha - Usti'], [5, 'Os 7004 covers the German side'], [9, undefined]
+  ]);
+  assert.match(r.data.suggestion.note, /A suggestion only/);
+
+  const map = await call('GET', `/internal/agent/sessions/${id}?detail=map`);
+  assert.deepEqual(map.data.map.suggested_section_numbers, [2, 5, 9]);
+  assert.equal(map.data.sections.length, 159, 'the map page always gets the whole list');
+  assert.ok(map.data.sections[0].osm_url, 'with full details');
+
+  // Reasons keyed by number; calling again replaces the suggestion.
+  const again = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [7], reasons: { 7: 'only this one' } } });
+  assert.deepEqual(again.data.suggestion.sections, [{ number: 7, name: again.data.suggestion.sections[0].name, reason: 'only this one' }]);
+
+  // Confirming still needs the user's own reply; the suggestion does not record it.
+  const noReply = await call('POST', `/internal/agent/sessions/${id}/confirm`, { body: { section_numbers: [7] } });
+  assert.equal(noReply.status, 400);
+  const ok = await call('POST', `/internal/agent/sessions/${id}/confirm`, { body: { section_numbers: [7], user_reply: 'Yes, number 7' } });
+  assert.equal(ok.data.state, 'confirmed');
+
+  // Once chosen, no more suggestions.
+  const late = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [1] } });
+  assert.equal(late.status, 409);
+  assert.match(late.data.error, /already chosen/);
+});
+
+test('suggestion: validated; an empty list clears it; only the owner', async () => {
+  const { id } = await longListSession();
+  for (const body of [{}, { section_numbers: 'all' }, { section_numbers: [0] }, { section_numbers: [200] }, { section_numbers: [1], reasons: 'x' }]) {
+    const r = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body });
+    assert.equal(r.status, 400, JSON.stringify(body));
+  }
+  await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [3] } });
+  const cleared = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [] } });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.data.suggestion, null);
+  assert.match(cleared.data.next_step, /cleared/);
+  assert.equal((await call('POST', `/internal/agent/sessions/${id}/suggest`, { userId: BOB, body: { section_numbers: [3] } })).status, 404);
+  const long = 'z'.repeat(500);
+  const capped = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [3], reasons: [long] } });
+  assert.equal(capped.data.suggestion.sections[0].reason.length, 300, 'reasons capped at the Controller\'s own limit');
+  // The Controller's form (9 Dec 2026): reasons as an object keyed by section number, as strings.
+  const keyed = await call('POST', `/internal/agent/sessions/${id}/suggest`, { body: { section_numbers: [2, 1], reasons: { 2: 'Covers the German side', 1: 'The Czech corridor' } } });
+  assert.equal(keyed.status, 200);
+  assert.deepEqual(keyed.data.suggestion.sections.map(s => [s.number, s.reason]), [[1, 'The Czech corridor'], [2, 'Covers the German side']]);
+});

@@ -9,7 +9,11 @@
  *
  *   POST   /sessions                    create a session from waypoints (starts the section search)
  *   GET    /sessions                    the user's sessions that have not expired
- *   GET    /sessions/:id                state; ?detail=map adds map data for the session view page
+ *   GET    /sessions/:id                state; ?detail=map adds map data for the session view page;
+ *                                        section list: ?sections=compact|full, section_offset,
+ *                                        section_limit, section_search, section_numbers=3,7,12
+ *   POST   /sessions/:id/suggest        record the agent's SUGGESTED sections (ticked first on the
+ *                                        map page; never a choice: the user still confirms)
  *   POST   /sessions/:id/confirm        record the user's chosen sections (chosen in the chat)
  *   POST   /sessions/:id/confirm-map    record the sections the user chose on the map page
  *                                        (the Controller calls this only from its browser
@@ -31,7 +35,9 @@ import {
   getAgentJobStatus,
   getAgentSessionState,
   listAgentSessions,
+  parseSectionQuery,
   startAgentGeneration,
+  suggestAgentSections,
   streamAgentOutputs
 } from '../services/agent/agentSessions.js';
 
@@ -61,7 +67,11 @@ function handle(fn) {
 
 router.post('/sessions', handle(req => createAgentSession(req.agentUserId, req.body || {})));
 router.get('/sessions', handle(req => listAgentSessions(req.agentUserId)));
-router.get('/sessions/:id', handle(req => getAgentSessionState(req.agentUserId, req.params.id, { map: req.query.detail === 'map' })));
+router.get('/sessions/:id', handle(req => getAgentSessionState(req.agentUserId, req.params.id, {
+  map: req.query.detail === 'map',
+  sectionQuery: parseSectionQuery(req.query)
+})));
+router.post('/sessions/:id/suggest', handle(req => suggestAgentSections(req.agentUserId, req.params.id, req.body || {})));
 router.post('/sessions/:id/confirm', handle(req => confirmAgentSections(req.agentUserId, req.params.id, req.body || {})));
 router.post('/sessions/:id/confirm-map', handle(req => confirmAgentSectionsFromMap(req.agentUserId, req.params.id, req.body || {})));
 router.post('/sessions/:id/generate', handle(req => startAgentGeneration(req.agentUserId, req.params.id, req.body || {})));

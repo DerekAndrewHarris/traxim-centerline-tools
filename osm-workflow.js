@@ -908,6 +908,7 @@ function displaySections(sections) {
     let html = `
         <div class="sections-list">
             <h4>Found ${sections.length} railway section${sections.length !== 1 ? 's' : ''}</h4>
+            ${sectionBulkButtonsHtml()}
     `;
     
     sections.forEach((section, index) => {
@@ -961,6 +962,8 @@ function displaySections(sections) {
             }
         });
     });
+
+    wireSectionBulkButtons(resultsDiv, '.section-checkbox');
 
     // Enable generate button if sections selected
     document.getElementById('btnGenerateGeometry').disabled = state.selectedSections.length === 0;
@@ -1885,6 +1888,62 @@ function escapeHtml(value) {
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/**
+ * "Select all" / "Deselect all" for a section list (December 2026: a
+ * Praha - Dresden search found 159 sections, of which 7 were wanted).
+ * The two buttons sit above the list; both lists (normal workflow and the
+ * agent's map page) use this.
+ */
+function sectionBulkButtonsHtml({ withSuggestion = false } = {}) {
+    return '<div class="section-bulk-actions">' +
+        '<button type="button" class="btn-secondary btn-small" data-section-tick="all">Select all</button>' +
+        '<button type="button" class="btn-secondary btn-small" data-section-tick="none">Deselect all</button>' +
+        (withSuggestion
+            ? '<button type="button" class="btn-secondary btn-small" data-section-tick="suggested">Agent\'s suggestion</button>'
+            : '') +
+        '</div>';
+}
+
+/**
+ * Set the checkboxes matching `selector` the same way clicks would:
+ * `wanted(index)` says whether the box for section index (0-based, its
+ * data-index) should be ticked. Each changed box fires its own 'change'
+ * event, so the map lines, the selection and the buttons that depend on it
+ * all follow through the list's normal handler. Unticking is done first;
+ * ticking runs from the bottom of the list up, so earlier sections end up
+ * drawn on top, as when the list is first shown.
+ */
+function setSectionTicks(selector, wanted) {
+    const boxes = Array.from(document.querySelectorAll(selector));
+    const change = (box, checked) => {
+        box.checked = checked;
+        box.dispatchEvent(new Event('change'));
+    };
+    const indexOf = box => parseInt(box.getAttribute('data-index'), 10);
+    boxes.filter(box => box.checked && !wanted(indexOf(box))).forEach(box => change(box, false));
+    boxes.slice().reverse().filter(box => !box.checked && wanted(indexOf(box))).forEach(box => change(box, true));
+}
+
+function setAllSectionTicks(selector, checked) {
+    setSectionTicks(selector, () => checked);
+}
+
+/**
+ * Wire the buttons made by sectionBulkButtonsHtml() inside `container`.
+ * suggestedIndexes: the agent's suggested sections (0-based), for the
+ * "Agent's suggestion" button.
+ */
+function wireSectionBulkButtons(container, selector, suggestedIndexes = []) {
+    if (!container) return;
+    container.querySelectorAll('[data-section-tick]').forEach(button => {
+        const which = button.dataset.sectionTick;
+        button.addEventListener('click', () => {
+            if (which === 'suggested') setSectionTicks(selector, i => suggestedIndexes.includes(i));
+            else setAllSectionTicks(selector, which === 'all');
+        });
+    });
+}
+
 /** Session id from ?session=..., or null. */
 function agentSessionIdFromUrl() {
     const value = new URLSearchParams(window.location.search).get('session');
@@ -1995,13 +2054,20 @@ function renderAgentSessionView(sessionId, view) {
     }));
     if (state.geocodedLocations.length > 0) drawGeocodedLocations(state.geocodedLocations);
 
-    // Search boxes and candidate sections. Before a choice: all ticked and
-    // drawn, as in the normal workflow; after: the chosen ones only.
+    // Search boxes and candidate sections. Before a choice: the agent's
+    // suggestion ticked and drawn if it made one (December 2026), otherwise
+    // all, as in the normal workflow; after: the chosen ones only.
+    const suggested = canChoose ? (map.suggested_section_numbers || []) : [];
+    const suggestion = view.suggestion || null;
+    const reasonFor = n => {
+        const s = suggestion && (suggestion.sections || []).find(x => x.number === n);
+        return s && s.reason ? s.reason : '';
+    };
     state.searchBboxes = map.search_bboxes || [];
     state.availableSections = map.sections || [];
     state.selectedSections = chosen.length > 0
         ? chosen.map(n => n - 1)
-        : state.availableSections.map((_, i) => i);
+        : (suggested.length > 0 ? suggested.map(n => n - 1) : state.availableSections.map((_, i) => i));
     drawSections(state.availableSections);
 
     // Generated geometry, if any
@@ -2022,9 +2088,16 @@ function renderAgentSessionView(sessionId, view) {
         const title = `<strong>${s.number}. ${escapeHtml(s.name)}</strong>`;
         const detailHtml = details ? `<br><span style="font-size:11px;">${details}</span>` : '';
         if (canChoose) {
-            return '<li class="section-item selected" style="margin-bottom:6px;"><label style="cursor:pointer;">' +
-                `<input type="checkbox" class="agent-section-checkbox" data-index="${s.number - 1}" checked> ` +
-                `${swatch}${title}</label>${detailHtml}</li>`;
+            const ticked = state.selectedSections.includes(s.number - 1);
+            const isSuggested = suggested.includes(s.number);
+            const reason = isSuggested ? reasonFor(s.number) : '';
+            const suggestedHtml = isSuggested
+                ? ` <span class="agent-suggested">suggested by the agent</span>` +
+                  (reason ? `<br><span style="font-size:11px;"><em>${escapeHtml(reason)}</em></span>` : '')
+                : '';
+            return `<li class="section-item${ticked ? ' selected' : ''}" style="margin-bottom:6px;"><label style="cursor:pointer;">` +
+                `<input type="checkbox" class="agent-section-checkbox" data-index="${s.number - 1}"${ticked ? ' checked' : ''}> ` +
+                `${swatch}${title}</label>${suggestedHtml}${detailHtml}</li>`;
         }
         return `<li style="margin-bottom:6px;${chosen.length && !isChosen ? 'opacity:0.55;' : ''}">` +
             `${title}${isChosen ? ' &#10003; chosen' : ''}${detailHtml}</li>`;
@@ -2036,7 +2109,13 @@ function renderAgentSessionView(sessionId, view) {
 
     let howTo;
     if (canChoose) {
-        howTo = '<p style="font-size:12px;"><strong>Tick or untick sections to compare them on the map</strong> ' +
+        howTo = (suggested.length > 0
+            ? `<p style="font-size:12px;"><strong>The agent suggests ${suggested.length} section${suggested.length === 1 ? '' : 's'}</strong>, ` +
+              'ticked below and marked "suggested by the agent". This is only a suggestion: nothing is chosen until you press ' +
+              '<em>Use these sections</em> (or tell the agent in the chat). Use <em>Select all</em> to see every section found, ' +
+              'and <em>Agent\'s suggestion</em> to go back to it.</p>'
+            : '') +
+            '<p style="font-size:12px;"><strong>Tick or untick sections to compare them on the map</strong> ' +
             '(a ticked section is drawn on top; hover a line to see its name). ' +
             '<strong>Ticking alone does not choose anything:</strong> press <em>Use these sections</em> to record your choice, ' +
             'or tell the agent your choice in the chat instead. ' +
@@ -2061,12 +2140,13 @@ function renderAgentSessionView(sessionId, view) {
             : `<p>${escapeHtml(AGENT_VIEW_STATE_TEXT[view.state] || '')}</p>`) +
         howTo +
         download +
+        (sectionRows && canChoose ? sectionBulkButtonsHtml({ withSuggestion: suggested.length > 0 }) : '') +
         (sectionRows ? `<ol style="list-style:none;padding-left:0;margin-top:10px;">${sectionRows}</ol>` : '') +
         chooseControls +
         `<p style="font-size:11px;opacity:0.7;">Session expires ${escapeHtml(new Date(view.expires_at).toLocaleString())}.</p>`
     );
 
-    if (canChoose) wireAgentSectionChoice(sessionId, sections);
+    if (canChoose) wireAgentSectionChoice(sessionId, sections, suggested.map(n => n - 1));
 
     const geometryCoords = (map.geometry_lines || []).flatMap(l => l.coords);
     if (geometryCoords.length > 0) {
@@ -2075,7 +2155,7 @@ function renderAgentSessionView(sessionId, view) {
 }
 
 /** Checkboxes drive the map (as in the normal workflow); the button records the choice. */
-function wireAgentSectionChoice(sessionId, sections) {
+function wireAgentSectionChoice(sessionId, sections, suggestedIndexes = []) {
     const button = document.getElementById('btnUseAgentSections');
     const status = document.getElementById('agentChoiceStatus');
     const updateButton = () => {
@@ -2083,6 +2163,8 @@ function wireAgentSectionChoice(sessionId, sections) {
         button.disabled = n === 0;
         button.textContent = n === 0 ? 'Use these sections (tick at least one)' : `Use these ${n} section${n === 1 ? '' : 's'}`;
     };
+
+    wireSectionBulkButtons(document.getElementById('agentViewBanner'), '.agent-section-checkbox', suggestedIndexes);
 
     document.querySelectorAll('.agent-section-checkbox').forEach(checkbox => {
         checkbox.addEventListener('change', function () {

@@ -1349,3 +1349,22 @@ footer {
 .data-credit a {
     color: #66bb6a;
 }
+
+/* "Select all" / "Deselect all" above a section list (December 2026). */
+.section-bulk-actions {
+    display: flex;
+    gap: 8px;
+    margin: 8px 0 10px 0;
+}
+
+/* The agent's suggested sections on the map page (December 2026). */
+.agent-suggested {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: bold;
+    background: #0dcaf0;
+    color: #000;
+}

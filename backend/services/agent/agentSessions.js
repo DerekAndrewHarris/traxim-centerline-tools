@@ -81,6 +81,13 @@ const MAX_LABEL = 100;
 const MAX_PLACE = 200;
 const MAX_USER_REPLY = 1000;
 const MAX_CONFIRMED_BY = 200;
+const MAX_SUGGESTION_REASON = 300; // the Controller allows up to 300 (Diesel, 9 Dec 2026)
+// Above this many sections the agent gets the compact list by default
+// (December 2026: Praha - Dresden found 159 sections, about 95,000
+// characters in full; an agent in an ordinary chat cannot read that much).
+const COMPACT_SECTIONS_ABOVE = 30;
+const MAX_SECTION_LIMIT = 500;
+const MAX_SECTION_SEARCH = 100;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -321,11 +328,124 @@ function confirmationView(meta) {
 }
 
 /**
+ * Which part of the section list the agent asked for (query of GET
+ * /sessions/:id). Every field is optional:
+ *   sections=compact|full, section_offset, section_limit,
+ *   section_search (text), section_numbers (e.g. "3,7,12").
+ * @returns {{format?: string, offset: number, limit: number|null, search: string, numbers: number[]|null}}
+ */
+export function parseSectionQuery(query = {}) {
+  const out = { offset: 0, limit: null, search: '', numbers: null };
+  if (query.sections !== undefined) {
+    if (!['compact', 'full'].includes(query.sections)) throw new AgentError('sections must be "compact" or "full".');
+    out.format = query.sections;
+  }
+  const whole = (value, name, min, max) => {
+    const n = Number(value);
+    if (!/^\d+$/.test(String(value)) || n < min || n > max) throw new AgentError(`${name} must be a whole number from ${min} to ${max}.`);
+    return n;
+  };
+  if (query.section_offset !== undefined) out.offset = whole(query.section_offset, 'section_offset', 0, 100000);
+  if (query.section_limit !== undefined) out.limit = whole(query.section_limit, 'section_limit', 1, MAX_SECTION_LIMIT);
+  if (query.section_search !== undefined) out.search = cleanText(String(query.section_search), MAX_SECTION_SEARCH);
+  if (query.section_numbers !== undefined) {
+    const parts = String(query.section_numbers).split(',').map(s => s.trim()).filter(Boolean);
+    if (parts.length === 0 || parts.length > MAX_SECTION_LIMIT || !parts.every(p => /^\d+$/.test(p))) {
+      throw new AgentError('section_numbers must be section numbers separated by commas, e.g. "3,7,12".');
+    }
+    out.numbers = [...new Set(parts.map(Number))];
+  }
+  return out;
+}
+
+/** "line" (railway line relation), "service" (train service route) or "way" (single named way). */
+function shortKind(summary) {
+  if (/^railway line/.test(summary.kind)) return 'line';
+  if (/^single named way/.test(summary.kind)) return 'way';
+  return 'service';
+}
+
+/**
+ * The section list for the agent: compact by default when it is long, and
+ * optionally filtered and paged (December 2026). The full list stays
+ * available (sections=full), and full details are given for sections asked
+ * for by number.
+ * @param {Array} all - summariseSections() output, every section
+ * @param {ReturnType<typeof parseSectionQuery>} query
+ */
+function sectionsListView(all, query) {
+  let matching = all;
+  if (query.numbers) {
+    const unknown = query.numbers.filter(n => n < 1 || n > all.length);
+    if (unknown.length) throw new AgentError(`Section number(s) ${unknown.join(', ')} not on the list (valid numbers: 1 to ${all.length}).`);
+    matching = query.numbers.slice().sort((a, b) => a - b).map(n => all[n - 1]);
+  }
+  if (query.search) {
+    const needle = query.search.toLowerCase();
+    matching = matching.filter(s => [s.name, s.ref, s.from, s.to, s.operator, s.network]
+      .some(v => typeof v === 'string' && v.toLowerCase().includes(needle)));
+  }
+  const format = query.format || (query.numbers ? 'full' : (all.length > COMPACT_SECTIONS_ABOVE ? 'compact' : 'full'));
+  const offset = Math.min(query.offset, matching.length);
+  const page = query.limit ? matching.slice(offset, offset + query.limit) : matching.slice(offset);
+  const sections = format === 'compact'
+    ? page.map(s => ({
+      number: s.number,
+      name: s.name,
+      kind: shortKind(s),
+      ...(s.length_km != null ? { length_km: s.length_km } : {}),
+      legs: (s.found_on_leg_numbers || [])
+    }))
+    : page.map(({ found_on_leg_numbers, ...rest }) => rest);
+  const shown = {
+    format,
+    total: all.length,
+    matching: matching.length,
+    offset,
+    count: sections.length,
+    more: offset + sections.length < matching.length
+  };
+  if (query.search) shown.search = query.search;
+  if (query.numbers) shown.numbers = query.numbers;
+  let note = null;
+  if (format === 'compact') {
+    note = 'Compact list: kind "line" = a railway line (infrastructure relation), "service" = a train service route ' +
+      'over the track, "way" = a single named way; length_km = track mapped; legs = numbers in "legs". ' +
+      'For full details (ref, from/to, operator, OSM link) ask for particular sections with section_numbers, ' +
+      'or the whole list with sections="full".';
+  }
+  if (shown.more) {
+    note = `${note ? note + ' ' : ''}Showing ${sections.length} of ${matching.length}: ask for the rest with section_offset=${offset + sections.length}.`;
+  }
+  return { sections, shown, note };
+}
+
+/** The agent's suggestion, if one was made (generator_suggest_sections). */
+function suggestionView(meta) {
+  const s = meta.agent && meta.agent.suggestion;
+  if (!s || !Array.isArray(s.sectionNumbers) || s.sectionNumbers.length === 0) return null;
+  const candidates = meta.candidateSections || [];
+  return {
+    section_numbers: s.sectionNumbers,
+    sections: s.sectionNumbers.map(n => ({
+      number: n,
+      name: (candidates[n - 1] && candidates[n - 1].name) || 'Unnamed section',
+      ...(s.reasons && s.reasons[n] ? { reason: s.reasons[n] } : {})
+    })),
+    suggested_at: s.at,
+    note: 'A suggestion only: nothing is chosen until the user confirms, in the chat (generator_confirm_sections with ' +
+      'their own reply) or on the map page ("Use these sections"), where the suggested sections are ticked to start with.'
+  };
+}
+
+/**
  * Agent-facing state of one session (no server paths, no large data).
  * @param {object} meta - session.json
- * @param {{map?: boolean}} [options] - map: also return map data for the session view page
+ * @param {{map?: boolean, sectionQuery?: object}} [options]
+ *   map: also return map data for the session view page (the full section list, never paged);
+ *   sectionQuery: which part of the section list to return (parseSectionQuery)
  */
-async function stateView(meta, { map = false } = {}) {
+async function stateView(meta, { map = false, sectionQuery = null } = {}) {
   const agent = meta.agent || {};
   const state = deriveState(meta);
   const legs = legLabels(meta.geocodedPlaces || []);
@@ -345,15 +465,25 @@ async function stateView(meta, { map = false } = {}) {
       ...(agent.search && agent.search.overpassFailures ? { overpass_failures: agent.search.overpassFailures } : {})
     },
     sections: [],
+    suggestion: suggestionView(meta),
     confirmation: confirmationView(meta),
     generation: generationView(agent.generation)
   };
   if (agent.search && agent.search.status === 'done') {
-    view.sections = summariseSections(meta.candidateSections || [], legs);
-    const total = view.sections.reduce((sum, s) => sum + (s.length_km || 0), 0);
-    view.sections_found = view.sections.length;
+    const all = summariseSections(meta.candidateSections || [], legs);
+    const total = all.reduce((sum, s) => sum + (s.length_km || 0), 0);
+    if (map) {
+      // The map page shows and ticks every section: always the whole, full list.
+      view.sections = all.map(({ found_on_leg_numbers, ...rest }) => rest);
+    } else {
+      const listed = sectionsListView(all, sectionQuery || parseSectionQuery());
+      view.sections = listed.sections;
+      view.sections_shown = listed.shown;
+      if (listed.note) view.sections_note = listed.note;
+    }
+    view.sections_found = all.length;
     view.sections_total_length_km = Math.round(total * 10) / 10;
-    if (view.sections.length === 0) {
+    if (all.length === 0) {
       view.what_next = 'No railway sections were found between these waypoints. Start a new session with waypoints closer to (or on) the railway line.';
     }
   }
@@ -368,7 +498,8 @@ async function stateView(meta, { map = false } = {}) {
         geometry: s.geometry || []
       })),
       geometry_lines: overlays.geometryLines,
-      corridor_polygons: overlays.corridorPolygons
+      corridor_polygons: overlays.corridorPolygons,
+      suggested_section_numbers: view.suggestion ? view.suggestion.section_numbers : []
     };
   }
   return view;
@@ -520,8 +651,8 @@ export async function createAgentSession(userId, body = {}) {
 
 // ── 2. Session state, list, delete ──────────────────────────────────────────
 
-export async function getAgentSessionState(userId, sessionId, { map = false } = {}) {
-  return stateView(ownedSession(userId, sessionId), { map });
+export async function getAgentSessionState(userId, sessionId, { map = false, sectionQuery = null } = {}) {
+  return stateView(ownedSession(userId, sessionId), { map, sectionQuery });
 }
 
 export async function listAgentSessions(userId) {
@@ -653,6 +784,73 @@ export async function confirmAgentSectionsFromMap(userId, sessionId, body = {}) 
   const confirmedBy = cleanText(body.confirmed_by, MAX_CONFIRMED_BY) || null;
   await recordConfirmation(sessionId, meta, chosen, { source: 'map', confirmedBy, confirmedByUserId: userId });
   return stateView(readSessionMetadataSync(sessionId), { map: true });
+}
+
+/**
+ * The agent's SUGGESTION of sections (December 2026, Derek): stored on the
+ * session, shown to the agent (`suggestion`) and ticked to start with on the
+ * map page. It never records a choice: the user still confirms, in the chat
+ * (generator_confirm_sections, which requires their own reply) or on the map
+ * ("Use these sections"). Allowed only while the session awaits a choice;
+ * calling it again replaces the suggestion; an empty list clears it.
+ *
+ * @param {number} userId
+ * @param {string} sessionId
+ * @param {{section_numbers: number[], reasons?: string[]|Object<string,string>}} body
+ *   reasons: one short reason per section, either in the same order as
+ *   section_numbers or keyed by section number
+ */
+export async function suggestAgentSections(userId, sessionId, body = {}) {
+  const meta = ownedSession(userId, sessionId);
+  const state = deriveState(meta);
+  if (state !== 'awaiting_confirmation') {
+    const why = state === 'searching'
+      ? 'The section search is still running. Wait for it to finish, then suggest sections from the list.'
+      : 'Sections can only be suggested while the session is waiting for the user\'s choice. ' +
+        (state === 'confirmed' || state === 'ready' || state === 'generation_failed' || state === 'generating'
+          ? 'The user has already chosen; to change the choice, ask the user and record it with generator_confirm_sections.'
+          : 'Start a new session.');
+    throw new AgentError(why, 409);
+  }
+  const candidates = meta.candidateSections || [];
+  if (candidates.length === 0) throw new AgentError('No sections were found in this session, so there is nothing to suggest.', 409);
+
+  const numbers = body.section_numbers;
+  if (Array.isArray(numbers) && numbers.length === 0) {
+    updateAgentMetadataSync(sessionId, agent => { agent.suggestion = null; });
+    return { ...(await stateView(readSessionMetadataSync(sessionId))), next_step: 'Suggestion cleared.' };
+  }
+  if (!Array.isArray(numbers)) {
+    throw new AgentError('section_numbers must list the numbers (from the section list) of the sections you suggest, e.g. [1, 3, 4]; an empty list clears the suggestion.');
+  }
+  const suggested = validSectionNumbers(numbers, candidates);
+
+  const reasons = {};
+  const given = body.reasons;
+  if (Array.isArray(given)) {
+    numbers.forEach((n, i) => {
+      const text = cleanText(given[i], MAX_SUGGESTION_REASON);
+      if (text && suggested.includes(n)) reasons[n] = text;
+    });
+  } else if (given && typeof given === 'object') {
+    for (const [key, value] of Object.entries(given)) {
+      const n = Number(key);
+      const text = cleanText(value, MAX_SUGGESTION_REASON);
+      if (text && suggested.includes(n)) reasons[n] = text;
+    }
+  } else if (given !== undefined) {
+    throw new AgentError('reasons must be a list of short reasons in the same order as section_numbers, or an object keyed by section number.');
+  }
+
+  updateAgentMetadataSync(sessionId, agent => {
+    agent.suggestion = { sectionNumbers: suggested, reasons, at: new Date().toISOString() };
+  });
+  return {
+    ...(await stateView(readSessionMetadataSync(sessionId))),
+    next_step: 'Suggestion recorded; NOTHING is chosen yet. Tell the user which sections you suggest and why, and that the ' +
+      'full list is still available. They confirm in the chat (then call generator_confirm_sections with their own reply) ' +
+      'or on the map page, where the suggested sections are ticked to start with and they press "Use these sections".'
+  };
 }
 
 // ── 4. Combined generation job ──────────────────────────────────────────────

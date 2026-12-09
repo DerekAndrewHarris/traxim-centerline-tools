@@ -69,6 +69,8 @@ export function summariseSections(candidateSections, legs) {
       length_km: sectionLengthKm(s.geometry),
       ways: Array.isArray(s.wayIds) ? s.wayIds.length : 0,
       found_on_legs: (s.segmentIndices || []).map(i => legs[i] || `leg ${i + 1}`),
+      // For the compact list (agentSessions.js); left out of the full one.
+      found_on_leg_numbers: (s.segmentIndices || []).map(i => i + 1),
       osm: `${s.osmType} ${s.osmId}`,
       osm_url: `https://www.openstreetmap.org/${s.osmType}/${s.osmId}`
     };

@@ -3,7 +3,48 @@
 Newest first. A push to `main` deploys automatically, so each entry says whether it has been pushed.
 Earlier history is in the git log and in the Controller repo's `documentation/FILE_GENERATOR_AGENT_ACCESS.md`.
 
-## December 2026: OpenStreetMap and Copernicus attribution on everything we produce (5 Dec 2026, Edward, NOT pushed)
+## December 2026: compact section list for agents, and the agent's suggested sections (9 Dec 2026, Edward, pushed 9 Dec with Derek's go-ahead)
+
+- **Why (Derek, Praha - Dresden; and the agent that ran it).** 159 sections came back as about 95,000 characters
+  (about 600 per section): the agent had to save the result to a file and filter it with scripts, which an agent in an
+  ordinary chat cannot do. Derek also wants the agent's recommended sections ticked on the map, with the user still choosing.
+- **Compact list (`GET /internal/agent/sessions/:id`, `agentSessions.js`):** above 30 sections the agent gets, by default,
+  number, name, kind (`line` / `service` / `way`), length_km and leg numbers: about a quarter of the size (15,700 against
+  62,000 characters for 159 test sections). New optional query parameters: `sections=compact|full`, `section_offset`,
+  `section_limit` (max 500), `section_search` (text in name, ref, from, to, operator, network) and
+  `section_numbers=3,7,12` (full details for just those). The response has `sections_shown` (format, total, matching,
+  offset, count, more) and, when useful, `sections_note` saying how to get more. Lists of 30 or fewer, and the map page's
+  data (`?detail=map`), are unchanged: full and complete.
+- **Suggestion (`POST /internal/agent/sessions/:id/suggest`, `suggestAgentSections`):** body `{ section_numbers, reasons }`
+  (reasons in the same order, or keyed by number, as the Controller sends them; up to 300 characters each). Only while the session awaits a choice;
+  calling again replaces it; an empty list clears it. It never records a choice: `generator_confirm_sections` still needs
+  the user's own reply. Shown to the agent as `suggestion` and on the map data as `suggested_section_numbers`.
+- **Map page (`osm-workflow.js`):** with a suggestion, only the suggested sections start ticked, each marked "suggested by
+  the agent" (agent cyan) with its reason, a line saying it is only a suggestion, and an "Agent's suggestion" button beside
+  Select all / Deselect all to go back to it. Without one, the page is as before (all ticked).
+- **Needs the Controller (Diesel) to reach agents:** new arguments on `generator_get_session` passed through as the query
+  parameters above, and a new tool `generator_suggest_sections`. Until then the compact list (default above 30 sections)
+  already reaches agents; the rest waits. Controller side done by Diesel (be70856, 735ce3b), deployed by Derek 9 Dec. Briefing: workspace folder,
+  "Briefing - File Generator section list for agents (Edward to Diesel and James, 9 Dec 2026).md".
+- **Tests:** `test/agent-api.test.js` (159-section stand-in: compact default and size, full, paging, search, numbers, bad
+  queries; suggestion stored, replaced, cleared, validated, owner only, never a choice, refused once chosen; short lists
+  unchanged); `test/web-page.test.js` (the suggestion button, the starting ticks). 169 pass.
+- **Deploy:** push to `main`. No npm step.
+
+## December 2026: "Select all" and "Deselect all" for the section list (9 Dec 2026, Edward, pushed 9 Dec with Derek's go-ahead)
+
+- **Why (Derek, Praha - Dresden).** The section search found 159 sections (railway lines and the train-service routes over
+  them); the network needed 7, so 152 had to be unticked one by one.
+- **`osm-workflow.js`:** two buttons above the section list, in both places it appears: the normal workflow (Step 2) and the
+  agent's map page (only while the user can still choose). Each changed box fires its own `change` event, so the map lines,
+  the Generate button and the "Use these N sections" count follow through the list's normal handler
+  (`setAllSectionTicks`). Ticking runs from the bottom of the list up so section 1 is drawn on top, as when the list is first
+  shown. `styles.css`: `.section-bulk-actions`.
+- **Tests:** `test/web-page.test.js` (both buttons, wired in both lists, untick and tick through the change events, order).
+  162 pass. Checked in the browser on the normal workflow with a made-up list of 12 sections.
+- **Deploy:** push to `main`. No server or Controller change.
+
+## December 2026: OpenStreetMap and Copernicus attribution on everything we produce (5 Dec 2026, Edward, pushed by Derek 5 Dec, commit 82e9792)
 
 - **Why (Gordon, CFO/CLO, open point 25, approved by Derek).** The Terms of Use (section 8) tell users the generated files are a
   database derived from OpenStreetMap, supplied under the ODbL, and come with an attribution notice. The Copernicus DEM licence

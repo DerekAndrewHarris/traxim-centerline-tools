@@ -19,9 +19,11 @@ function loadPage({ storage = 'ok' } = {}) {
     setItem: (k, v) => { if (storage === 'broken') throw new Error('SecurityError'); store.set(k, String(v)); }
   };
   const elements = new Map();
+  const byselector = new Map(); // selector -> elements, for querySelectorAll
   const document = {
     addEventListener() {},
     getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: (selector) => byselector.get(selector) || [],
     createElement: () => ({ value: '' })
   };
   const datalist = { children: [], set innerHTML(v) { this.children = []; }, appendChild(o) { this.children.push(o); } };
@@ -30,10 +32,11 @@ function loadPage({ storage = 'ok' } = {}) {
   const context = vm.createContext({
     window, document, console, localStorage,
     L: { layerGroup: () => ({}) },
+    Event: class { constructor(type) { this.type = type; } },
     setTimeout, clearTimeout
   });
   vm.runInContext(fs.readFileSync(new URL('../osm-workflow.js', import.meta.url), 'utf-8'), context);
-  return { page: context, store, datalist };
+  return { page: context, store, datalist, byselector };
 }
 
 test('recent names: newest first, at most 6, no duplicates ignoring capitals', () => {
@@ -77,4 +80,68 @@ test('warnings: serious and "check these" shown in full, information behind "sho
   assert.ok(!html.slice(0, html.indexOf('<details')).includes('Fetched 3 ways'), 'information notes not in the open part');
   // An older server's plain list: everything shown.
   assert.match(page.warningGroupsHtml(null, ['a', 'b']), /a<\/li>.*b<\/li>/s);
+});
+
+// ── Select all / Deselect all (December 2026: 159 sections found, 7 wanted) ──
+
+/** A stand-in checkbox that records the 'change' events it fires, in order. */
+function fakeBox(index, checked, log) {
+  return {
+    checked, index,
+    getAttribute: (name) => (name === 'data-index' ? String(index) : null),
+    dispatchEvent(e) { log.push([e.type, index, this.checked]); }
+  };
+}
+
+test('section list: Select all / Deselect all buttons, in both lists', () => {
+  const { page } = loadPage();
+  const html = page.sectionBulkButtonsHtml();
+  assert.match(html, /data-section-tick="all">Select all</);
+  assert.match(html, /data-section-tick="none">Deselect all</);
+  const source = fs.readFileSync(new URL('../osm-workflow.js', import.meta.url), 'utf-8');
+  assert.ok(source.includes("wireSectionBulkButtons(resultsDiv, '.section-checkbox')"), 'normal workflow list');
+  assert.ok(source.includes("wireSectionBulkButtons(document.getElementById('agentViewBanner'), '.agent-section-checkbox', suggestedIndexes)"), 'agent map page list');
+  assert.ok(source.includes('(sectionRows && canChoose ? sectionBulkButtonsHtml({ withSuggestion: suggested.length > 0 })'), 'agent page shows them only while the user can still choose');
+  assert.ok(!/Agent's suggestion/.test(html), 'no suggestion button when there is no suggestion');
+  assert.match(page.sectionBulkButtonsHtml({ withSuggestion: true }), /data-section-tick="suggested">Agent's suggestion</);
+});
+
+test('Deselect all: unticks every ticked box through its own change event; boxes already unticked are left alone', () => {
+  const { page, byselector } = loadPage();
+  const log = [];
+  const boxes = [fakeBox(0, true, log), fakeBox(1, false, log), fakeBox(2, true, log)];
+  byselector.set('.section-checkbox', boxes);
+  page.setAllSectionTicks('.section-checkbox', false);
+  assert.deepEqual(boxes.map(b => b.checked), [false, false, false]);
+  assert.deepEqual(log, [['change', 0, false], ['change', 2, false]]);
+});
+
+test('Select all: ticks every box, from the bottom of the list up (earlier sections drawn on top)', () => {
+  const { page, byselector } = loadPage();
+  const log = [];
+  const boxes = Array.from({ length: 159 }, (_, i) => fakeBox(i, i === 5, log));
+  byselector.set('.agent-section-checkbox', boxes);
+  page.setAllSectionTicks('.agent-section-checkbox', true);
+  assert.ok(boxes.every(b => b.checked));
+  assert.equal(log.length, 158, 'one change event for each box that changed');
+  assert.deepEqual(log.slice(0, 2).map(e => e[1]), [158, 157], 'bottom first');
+  assert.equal(log[log.length - 1][1], 0, 'section 1 last, so on top');
+});
+
+test("Agent's suggestion button: ticks exactly the suggested sections, unticking the others first", () => {
+  const { page, byselector } = loadPage();
+  const log = [];
+  const boxes = Array.from({ length: 6 }, (_, i) => fakeBox(i, i < 3, log)); // 0,1,2 ticked
+  byselector.set('.agent-section-checkbox', boxes);
+  page.setSectionTicks('.agent-section-checkbox', i => [2, 4].includes(i));
+  assert.deepEqual(boxes.map(b => b.checked), [false, false, true, false, true, false]);
+  assert.deepEqual(log, [['change', 0, false], ['change', 1, false], ['change', 4, true]], 'unticks first, then ticks; 2 left alone');
+});
+
+test('map page: the suggested sections start ticked and are marked; the others start unticked', () => {
+  const source = fs.readFileSync(new URL('../osm-workflow.js', import.meta.url), 'utf-8');
+  assert.ok(source.includes("(suggested.length > 0 ? suggested.map(n => n - 1) : state.availableSections.map((_, i) => i))"), 'suggestion ticked first, else all');
+  assert.ok(source.includes('<span class="agent-suggested">suggested by the agent</span>'));
+  assert.ok(source.includes('This is only a suggestion: nothing is chosen until you press'));
+  assert.ok(source.includes("escapeHtml(reason)"), "the agent's reason is escaped");
 });
